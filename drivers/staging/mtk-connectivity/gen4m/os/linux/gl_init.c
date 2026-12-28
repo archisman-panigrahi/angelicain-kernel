@@ -2338,6 +2338,24 @@ static int wlanOpen(struct net_device *prDev)
 	return 0;		/* success */
 }				/* end of wlanOpen() */
 
+/*
+ * Report a scan still pending at power off as aborted. The netdev outlives
+ * the power off, so nothing else ends the request, and cfg80211 answers every
+ * later scan with -EBUSY until it has been told.
+ */
+static void wlanOffCompleteScan(struct GLUE_INFO *prGlueInfo)
+{
+	GLUE_SPIN_LOCK_DECLARATION();
+
+	GLUE_ACQUIRE_SPIN_LOCK(prGlueInfo, SPIN_LOCK_NET_DEV);
+	if (prGlueInfo->prScanRequest) {
+		DBGLOG(INIT, INFO, "abort the scan pending at power off\n");
+		kalCfg80211ScanDone(prGlueInfo->prScanRequest, TRUE);
+		prGlueInfo->prScanRequest = NULL;
+	}
+	GLUE_RELEASE_SPIN_LOCK(prGlueInfo, SPIN_LOCK_NET_DEV);
+}
+
 /*----------------------------------------------------------------------------*/
 /*!
  * \brief A function for prDev->stop
@@ -2363,7 +2381,7 @@ static int wlanStop(struct net_device *prDev)
 		DBGLOG(INIT, WARN, "driver is not ready, prGlueInfo is NULL\n");
 	} else if (prGlueInfo->u4ReadyFlag == 0) {
 		DBGLOG(INIT, WARN, "driver is not ready, u4ReadyFlag = 0\n");
-		prGlueInfo->prScanRequest = NULL;
+		wlanOffCompleteScan(prGlueInfo);
 	} else {
 		/* CFG80211 down, report to kernel directly and run normal
 		*  scan abort procedure
@@ -5317,6 +5335,9 @@ void wlanOffStopWlanThreads(IN struct GLUE_INFO *prGlueInfo)
 			prGlueInfo->main_thread);
 
 	DBGLOG(INIT, INFO, "wlan thread stopped\n");
+
+	/* before the ioctl below: failing a scan ioctl frees its request */
+	wlanOffCompleteScan(prGlueInfo);
 
 	if (test_and_clear_bit(GLUE_FLAG_OID_BIT, &prGlueInfo->ulFlag) &&
 			!completion_done(&prGlueInfo->rPendComp)) {
