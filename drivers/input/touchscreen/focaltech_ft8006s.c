@@ -5,7 +5,10 @@
  * The touch half of the FT8006S TDDI has no flash: after every reset it
  * waits in ROM boot until the host downloads its program into PRAM. This
  * driver downloads the firmware at probe (and again if the controller is
- * found back in ROM boot), then reports up to ten contacts.
+ * found back in ROM boot), then reports up to ten contacts. The program is
+ * also lost whenever the panel powers down, so with a "panel" property the
+ * driver follows the panel: it downloads after each enable and stops before
+ * each disable.
  *
  * The bus protocol and the download sequence follow FocalTech's GPL driver
  * (focaltech_spi.c, focaltech_flash.c, "Focaltech V3.1 20190807"):
@@ -32,6 +35,8 @@
 #include <linux/slab.h>
 #include <linux/spi/spi.h>
 #include <linux/workqueue.h>
+
+#include <drm/drm_panel.h>
 
 #define FT8006S_CTRL_READ_CRC		0xA0
 #define FT8006S_CTRL_WRITE		0x00
@@ -84,6 +89,9 @@ struct ft8006s {
 	struct touchscreen_properties prop;
 	struct mutex bus_lock;		/* tx/rx buffers and the bus sequence */
 	struct work_struct recover_work;
+	struct drm_panel_follower follower;
+	struct work_struct start_work;	/* download after the panel came up */
+	bool running;			/* follower only: interrupt enabled */
 	unsigned long last_recover;
 	u8 *tx;
 	u8 *rx;
@@ -417,6 +425,56 @@ static irqreturn_t ft8006s_irq(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
+/* The download takes most of a second: don't make the panel wait for it. */
+static void ft8006s_start_work(struct work_struct *work)
+{
+	struct ft8006s *ts = container_of(work, struct ft8006s, start_work);
+
+	if (ft8006s_download(ts)) {
+		dev_err(&ts->spi->dev, "firmware download failed\n");
+		return;
+	}
+	ts->running = true;
+	enable_irq(ts->spi->irq);
+}
+
+static int ft8006s_panel_enabled(struct drm_panel_follower *follower)
+{
+	struct ft8006s *ts = container_of(follower, struct ft8006s, follower);
+
+	schedule_work(&ts->start_work);
+	return 0;
+}
+
+static int ft8006s_panel_disabling(struct drm_panel_follower *follower)
+{
+	struct ft8006s *ts = container_of(follower, struct ft8006s, follower);
+	int i;
+
+	cancel_work_sync(&ts->start_work);
+	if (!ts->running)
+		return 0;
+
+	/* In this order: the interrupt handler can queue recover_work. */
+	disable_irq(ts->spi->irq);
+	cancel_work_sync(&ts->recover_work);
+	ts->running = false;
+
+	/* Nothing will report the release of a finger that is still down. */
+	for (i = 0; i < FT8006S_MAX_CONTACTS; i++) {
+		input_mt_slot(ts->input, i);
+		input_mt_report_slot_inactive(ts->input);
+	}
+	input_mt_sync_frame(ts->input);
+	input_sync(ts->input);
+	return 0;
+}
+
+static const struct drm_panel_follower_funcs ft8006s_follower_funcs = {
+	.panel_enabled = ft8006s_panel_enabled,
+	.panel_disabling = ft8006s_panel_disabling,
+};
+
 static void ft8006s_cancel_work(void *data)
 {
 	struct ft8006s *ts = data;
@@ -428,6 +486,7 @@ static int ft8006s_probe(struct spi_device *spi)
 {
 	struct device *dev = &spi->dev;
 	const char *fw_name = "focaltech_ft8006s.bin";
+	bool follower = drm_is_panel_follower(dev);
 	struct ft8006s *ts;
 	int error;
 
@@ -446,6 +505,7 @@ static int ft8006s_probe(struct spi_device *spi)
 	ts->spi = spi;
 	mutex_init(&ts->bus_lock);
 	INIT_WORK(&ts->recover_work, ft8006s_recover_work);
+	INIT_WORK(&ts->start_work, ft8006s_start_work);
 	spi_set_drvdata(spi, ts);
 
 	ts->tx = devm_kzalloc(dev, FT8006S_BUF_LEN, GFP_KERNEL);
@@ -463,9 +523,11 @@ static int ft8006s_probe(struct spi_device *spi)
 	if (error)
 		return error;
 
-	error = ft8006s_download(ts);
-	if (error)
-		return dev_err_probe(dev, error, "firmware download failed\n");
+	if (!follower) {
+		error = ft8006s_download(ts);
+		if (error)
+			return dev_err_probe(dev, error, "firmware download failed\n");
+	}
 
 	ts->input = devm_input_allocate_device(dev);
 	if (!ts->input)
@@ -489,9 +551,18 @@ static int ft8006s_probe(struct spi_device *spi)
 
 	/* The trigger type (falling edge) comes from the device tree. */
 	error = devm_request_threaded_irq(dev, spi->irq, NULL, ft8006s_irq,
-					  IRQF_ONESHOT, "ft8006s", ts);
+					  IRQF_ONESHOT | (follower ? IRQF_NO_AUTOEN : 0),
+					  "ft8006s", ts);
 	if (error)
 		return dev_err_probe(dev, error, "request irq\n");
+
+	if (follower) {
+		/* Calls panel_enabled at once if the panel is already on. */
+		ts->follower.funcs = &ft8006s_follower_funcs;
+		error = devm_drm_panel_add_follower(dev, &ts->follower);
+		if (error)
+			return dev_err_probe(dev, error, "follow panel\n");
+	}
 
 	return 0;
 }

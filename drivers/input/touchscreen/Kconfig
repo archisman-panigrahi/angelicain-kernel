@@ -816,6 +816,7 @@ config TOUCHSCREEN_PENMOUNT
 config TOUCHSCREEN_FOCALTECH_FT8006S
 	tristate "FocalTech FT8006S in-cell SPI touchscreen"
 	depends on SPI
+	depends on DRM || !DRM
 	help
 	  Say Y here if you have a FocalTech FT8006S TDDI panel whose touch
 	  controller sits on SPI, as in the Xiaomi Poco C3 (angelicain).
