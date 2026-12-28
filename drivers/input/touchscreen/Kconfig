@@ -813,6 +813,20 @@ config TOUCHSCREEN_PENMOUNT
 	  To compile this driver as a module, choose M here: the
 	  module will be called penmount.
 
+config TOUCHSCREEN_FOCALTECH_FT8006S
+	tristate "FocalTech FT8006S in-cell SPI touchscreen"
+	depends on SPI
+	help
+	  Say Y here if you have a FocalTech FT8006S TDDI panel whose touch
+	  controller sits on SPI, as in the Xiaomi Poco C3 (angelicain).
+	  The controller has no flash: the driver downloads its firmware
+	  with request_firmware() at probe.
+
+	  If unsure, say N.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called focaltech_ft8006s.
+
 config TOUCHSCREEN_EDT_FT5X06
 	tristate "EDT FocalTech FT5x06 I2C Touchscreen support"
 	depends on I2C
