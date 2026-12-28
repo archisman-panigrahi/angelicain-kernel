@@ -29,6 +29,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/reset-controller.h>
+#include <linux/string.h>
 #include <linux/types.h>
 #include <linux/watchdog.h>
 #include <linux/interrupt.h>
@@ -78,6 +79,7 @@ struct mtk_wdt_dev {
 	struct reset_controller_dev rcdev;
 	bool disable_wdt_extrst;
 	bool reset_by_toprgu;
+	bool reboot_bypass_pwrkey;
 	bool has_swsysrst_en;
 };
 
@@ -242,6 +244,24 @@ static int mtk_wdt_restart(struct watchdog_device *wdt_dev,
 	/* Enable reset in order to issue a system reset instead of an IRQ */
 	reg = readl(wdt_base + WDT_MODE);
 	reg &= ~WDT_MODE_IRQ_EN;
+
+	/*
+	 * MediaTek's vendor boot loaders read the reserved AUTO_START bit
+	 * after a software reset as "bypass the power key": the reset is a
+	 * reboot (boot reason WDT_BY_PASS_PWK) rather than a watchdog reset,
+	 * which they would otherwise send to off-mode charging whenever a
+	 * charger is present. The vendor kernels set it for every restart
+	 * except "charger" and "kpoc", with dual mode off and the external
+	 * reset output on.
+	 */
+	if (mtk_wdt->reboot_bypass_pwrkey) {
+		const char *cmd = data;
+
+		reg &= ~(WDT_MODE_DUAL_EN | WDT_MODE_AUTO_START);
+		reg |= WDT_MODE_EXRST_EN;
+		if (!cmd || (strcmp(cmd, "charger") && strcmp(cmd, "kpoc")))
+			reg |= WDT_MODE_AUTO_START;
+	}
 	writel(reg | WDT_MODE_KEY, wdt_base + WDT_MODE);
 
 	while (1) {
@@ -417,6 +437,9 @@ static int mtk_wdt_probe(struct platform_device *pdev)
 	if (IS_ERR(mtk_wdt->wdt_base))
 		return PTR_ERR(mtk_wdt->wdt_base);
 
+	mtk_wdt->reboot_bypass_pwrkey =
+		of_property_read_bool(dev->of_node, "mediatek,reboot-bypass-pwrkey");
+
 	irq = platform_get_irq_optional(pdev, 0);
 	if (irq > 0) {
 		err = devm_request_irq(&pdev->dev, irq, mtk_wdt_isr, 0, "wdt_bark",
@@ -441,7 +464,14 @@ static int mtk_wdt_probe(struct platform_device *pdev)
 
 	watchdog_init_timeout(&mtk_wdt->wdt_dev, timeout, dev);
 	watchdog_set_nowayout(&mtk_wdt->wdt_dev, nowayout);
-	watchdog_set_restart_priority(&mtk_wdt->wdt_dev, 128);
+	/*
+	 * PSCI's SYSTEM_RESET handler sits at 129, and the firmware's reset
+	 * path doesn't set the bypass flag; the vendor kernels drop PSCI
+	 * restart for the same reason. Run ahead of it when the flag is
+	 * wanted.
+	 */
+	watchdog_set_restart_priority(&mtk_wdt->wdt_dev,
+				      mtk_wdt->reboot_bypass_pwrkey ? 130 : 128);
 
 	watchdog_set_drvdata(&mtk_wdt->wdt_dev, mtk_wdt);
 
