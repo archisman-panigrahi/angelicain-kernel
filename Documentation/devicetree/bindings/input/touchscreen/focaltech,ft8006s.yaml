@@ -36,6 +36,12 @@ properties:
     maxItems: 1
     description: Firmware file downloaded into the controller at each reset.
 
+  panel:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      The display panel on the same IC. The controller loses its program when
+      the panel powers down, so it is started again after each panel enable.
+
   spi-max-frequency: true
   touchscreen-size-x: true
   touchscreen-size-y: true
