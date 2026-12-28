@@ -117,6 +117,33 @@ static unsigned int btmtk_wmt_payload_len(struct sk_buff *skb)
 	}
 }
 
+/*
+ * The controller accepts the LE commands of Bluetooth 4.0 but leaves all of
+ * them out of its supported commands (octets 25 to 28 read zero). The core
+ * derives the LE event mask from that list, so it would mask the completion
+ * of LE Read Remote Features, which it waits for on every outgoing LE
+ * connection: pairing never starts. Add the two entries that only select
+ * events.
+ */
+static void btmtk_wmt_fixup_commands(struct sk_buff *skb)
+{
+	struct hci_ev_cmd_complete *ev;
+	struct hci_rp_read_local_commands *rp;
+
+	if (skb->len < HCI_EVENT_HDR_SIZE + sizeof(*ev) + sizeof(*rp) ||
+	    hci_event_hdr(skb)->evt != HCI_EV_CMD_COMPLETE)
+		return;
+
+	ev = (void *)(skb->data + HCI_EVENT_HDR_SIZE);
+	rp = (void *)(ev + 1);
+	if (__le16_to_cpu(ev->opcode) != HCI_OP_READ_LOCAL_COMMANDS ||
+	    rp->status)
+		return;
+
+	rp->commands[27] |= BIT(2);	/* LE Connection Update */
+	rp->commands[27] |= BIT(5);	/* LE Read Remote Features */
+}
+
 static void btmtk_wmt_recv_frame(struct btmtk_wmt *bdev, struct sk_buff *skb)
 {
 	struct hci_dev *hdev = bdev->hdev;
@@ -124,6 +151,7 @@ static void btmtk_wmt_recv_frame(struct btmtk_wmt *bdev, struct sk_buff *skb)
 	switch (hci_skb_pkt_type(skb)) {
 	case HCI_EVENT_PKT:
 		hdev->stat.evt_rx++;
+		btmtk_wmt_fixup_commands(skb);
 		break;
 	case HCI_ACLDATA_PKT:
 		hdev->stat.acl_rx++;
