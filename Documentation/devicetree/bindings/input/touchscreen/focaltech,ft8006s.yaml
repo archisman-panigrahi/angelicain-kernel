@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/input/touchscreen/focaltech,ft8006s.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: FocalTech FT8006S in-cell touchscreen controller
+
+maintainers:
+  - Archisman Panigrahi <apandada1@gmail.com>
+
+description: |
+  The touch half of the FocalTech FT8006S touch and display driver IC
+  (TDDI), on SPI. It has no flash: after every reset it waits in ROM boot
+  until the host downloads its program, so the node names the firmware
+  file. Its supplies are the display's.
+
+allOf:
+  - $ref: touchscreen.yaml#
+  - $ref: /schemas/spi/spi-peripheral-props.yaml#
+
+properties:
+  compatible:
+    const: focaltech,ft8006s
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  reset-gpios:
+    maxItems: 1
+
+  firmware-name:
+    maxItems: 1
+    description: Firmware file downloaded into the controller at each reset.
+
+  spi-max-frequency: true
+  touchscreen-size-x: true
+  touchscreen-size-y: true
+  touchscreen-inverted-x: true
+  touchscreen-inverted-y: true
+  touchscreen-swapped-x-y: true
+
+additionalProperties: false
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - reset-gpios
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    spi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        touchscreen@0 {
+            compatible = "focaltech,ft8006s";
+            reg = <0>;
+            spi-max-frequency = <1000000>;
+            interrupt-parent = <&pio>;
+            interrupts = <0 IRQ_TYPE_EDGE_FALLING>;
+            reset-gpios = <&pio 174 GPIO_ACTIVE_LOW>;
+            firmware-name = "focaltech_ab_ts_fw_helitai.bin";
+            touchscreen-size-x = <720>;
+            touchscreen-size-y = <1600>;
+        };
+    };
