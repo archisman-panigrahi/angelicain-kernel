@@ -1,0 +1,720 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/*
+ * Xiaomi Poco C3 (angelicain): MT6765G (Helio G35) and MT6357 PMIC.
+ * Xiaomi's board files also configure an MT6370 sub-PMIC, but none
+ * answers on this unit.
+ *
+ * Enabled: the MUSB gadget and its T-PHY; the watchdog (enabled in
+ * mt6765.dtsi), whose restarts carry LK's bypass-power-key flag; LK's
+ * framebuffer as a simple-framebuffer; the two volume keys; and the
+ * MT6357 behind the PMIC wrapper for the power key. Of its regulators only
+ * VIBR (vibrator) and the four VCN rails (CONSYS) are described.
+ *
+ * Described but disabled, for staged bring-up: the vibrator; CONSYS (Wi-Fi
+ * and Bluetooth) with its BTIF link; the SY7803 torch; the eMMC
+ * host (MSDC0); I2C5, the charger's bus (no charger node yet); SPI3 with
+ * the FT8006S touch node; SPI4 with the accelerometer; and I2C1 with the
+ * light and proximity sensor. The microSD host (MSDC1), the native
+ * display pipeline, the charger and the GPU stay off.
+ *
+ * The memory layout, the framebuffer and the reserved regions LK needs
+ * were measured on a unit through its live device tree and /proc/iomem,
+ * and from LK's own log.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/iio/adc/mediatek,mt6357-auxadc.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/pinctrl/mediatek,mt6765-pinfunc.h>
+#include "mt6765.dtsi"
+
+/ {
+	model = "Xiaomi Poco C3";
+	compatible = "xiaomi,angelicain", "mediatek,mt6765";
+	chassis-type = "handset";
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		/*
+		 * maxcpus=4: CPU4-7 (cluster 1) fail to come online on this
+		 * unit under the stock kernel, and a hung normal-mode boot
+		 * logged only those failures. Start with cluster 0 alone.
+		 */
+		bootargs = "console=tty0 maxcpus=4 clk_ignore_unused pd_ignore_unused";
+
+		/*
+		 * The framebuffer LK lit and keeps scanning out: OVL0 layer 0,
+		 * eBGRA8888 with alpha on, 720x1600, pitch 2944 (LK log,
+		 * 2026-12-11). LK reserves 0x7ef50000-0x7ffbffff for display;
+		 * this layer uses the first 0x47e000 bytes. Only the first
+		 * simple-framebuffer child of /chosen gets a device, so layer 1
+		 * (0x7f3ce000) is not described. Verified with simpledrm on
+		 * 2026-12-18 (M4a): a sharp, correctly coloured console.
+		 */
+		framebuffer@7ef50000 {
+			compatible = "simple-framebuffer";
+			reg = <0 0x7ef50000 0 0x47e000>;
+			width = <720>;
+			height = <1600>;
+			stride = <2944>;
+			format = "a8r8g8b8";
+		};
+	};
+
+	/* 3 GiB measured; LK rewrites this node at boot. */
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0 0x40000000 0 0xc0000000>;
+	};
+
+	/*
+	 * LK adds its own static regions here at boot (mblock-* nodes:
+	 * ram_console, pstore, minirdump, atf, tee, framebuffer, SSPM,
+	 * log_store, dramc), then checks every reserved region against its
+	 * own blocks. The stock DTB declares none of them, so this one doesn't
+	 * either. The kernel's ramoops comes from LK's ramoops.* command
+	 * line, which gives the stock layout (console at 0x8f000).
+	 */
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* Referenced by the SCP node's scp_mem_key, as in the stock DTB. */
+		reserve-memory-scp_share {
+			compatible = "mediatek,reserve-memory-scp_share";
+			no-map;
+			size = <0 0x300000>;
+			alignment = <0 0x1000000>;
+			alloc-ranges = <0 0x40000000 0 0x50000000>;
+		};
+
+		/* CONSYS firmware and Wi-Fi DMA memory, as in the stock DTB. */
+		consys_mem: consys-reserve-memory {
+			compatible = "mediatek,consys-reserve-memory";
+			no-map;
+			size = <0 0x400000>;
+			alignment = <0 0x1000000>;
+			alloc-ranges = <0 0x40000000 0 0x80000000>;
+		};
+
+		wifi_mem: wifi-reserve-memory {
+			compatible = "shared-dma-pool";
+			no-map;
+			size = <0 0x300000>;
+			alignment = <0 0x1000000>;
+			alloc-ranges = <0 0x40000000 0 0x80000000>;
+		};
+	};
+
+	/*
+	 * LK (app/mt_boot) looks this node up by compatible and asserts when it
+	 * is missing (expdb log, 2026-12-11). Values copied from the stock DTB;
+	 * no driver in this kernel binds "mediatek,scp".
+	 */
+	scp@10500000 {
+		compatible = "mediatek,scp";
+		reg = <0 0x10500000 0 0x40000>,
+		      <0 0x105c0000 0 0x3000>,
+		      <0 0x105c4000 0 0x1000>,
+		      <0 0x105d4000 0 0x6000>;
+		interrupts = <GIC_SPI 192 IRQ_TYPE_LEVEL_HIGH>;
+		core_1 = "enable";
+		scp_sramSize = <0x40000>;
+		scp_feature_tbl = <0x00 0x2f 0x01 0x164 0x02 0x3e 0x03 0x2f 0x04 0x1a
+				   0x05 0x00 0x06 0xc8 0x07 0x00 0x08 0x64 0x09 0x0a>;
+		scp_mem_key = "mediatek,reserve-memory-scp_share";
+		scp_mem_tbl = <0x01 0x100000 0x04 0x200000>;
+		status = "okay";
+	};
+
+	/*
+	 * The volume keys are keypad columns 0 and 1 (GPIO 93 and 94, pull-up,
+	 * row 0 of the key matrix: VOLUMEUP VOLUMEDOWN; no home key), per
+	 * Xiaomi's angelicain.dws kpd module and the stock kpd hw-init-map.
+	 * Each key pulls its column low, so they are read as GPIOs through
+	 * EINT 93 and 94. Power is the MT6357 PWRKEY, which stays off here.
+	 */
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&gpio_keys_pins>;
+
+		key-volume-up {
+			label = "volume_up";
+			gpios = <&pio 93 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEUP>;
+			debounce-interval = <15>;
+		};
+
+		key-volume-down {
+			label = "volume_down";
+			gpios = <&pio 94 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEDOWN>;
+			debounce-interval = <15>;
+		};
+	};
+
+	/*
+	 * The rear LED's Silergy SY7803, a flash driver with two GPIO inputs
+	 * (angelicain.dws: GPIO 150 GPIO_FLASH_STROBE_PIN, GPIO 151
+	 * GPIO_FLASH_LED_EN; both GPIO mode, output low). Xiaomi's driver
+	 * (flashlights-sy7803.c, also in crDroid's kernel) lights the torch by
+	 * raising GPIO 150 alone ("hwce_high"), and crDroid's torch writes that
+	 * LED (torch-light0). GPIO 151 alone ("hwen_high") is flash mode, which
+	 * the stock driver ends with a 100 ms timer; Linux has nothing to stop
+	 * it, so it is held low here and not exposed. The torch current is set
+	 * by the chip.
+	 */
+	/*
+	 * The eMMC's VCC is the MT6357 VEMC LDO (stock live DT: msdc0
+	 * vmmc-supply = ldo_vemc, 2.9-3.3 V), which LK switches on. The MT6357
+	 * regulators are deliberately not described yet, so this always-on
+	 * stand-in gives mtk-sd a voltage to offer the card without letting
+	 * Linux switch or re-voltage the real rail. The I/O runs on VIO18,
+	 * which stays on with no consumer here (no vqmmc-supply: no signal
+	 * voltage switching).
+	 */
+	emmc_vmmc: regulator-emmc-vmmc {
+		compatible = "regulator-fixed";
+		regulator-name = "emmc-vmmc";
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	torch-led {
+		compatible = "gpio-leds";
+		pinctrl-names = "default";
+		pinctrl-0 = <&torch_pins>;
+		status = "disabled";
+
+		led-torch {
+			function = LED_FUNCTION_TORCH;
+			color = <LED_COLOR_ID_WHITE>;
+			gpios = <&pio 150 GPIO_ACTIVE_HIGH>;
+			default-state = "off";
+		};
+	};
+
+	/*
+	 * The vibration motor on the MT6357 VIBR LDO (stock live DT:
+	 * regulator-vibrator, vib-supply = ldo_vibr). The rail is fixed at
+	 * 2.8 V below, so a rumble effect is on or off, at any magnitude.
+	 */
+	vibrator: vibrator {
+		compatible = "regulator-haptic";
+		haptic-supply = <&vibr_reg>;
+		min-microvolt = <2800000>;
+		max-microvolt = <2800000>;
+		status = "disabled";
+	};
+
+	/*
+	 * The 5000 mAh pack, from the stock battery profile (live DT mtk_gauge,
+	 * battery0_profile_t0..t4; supplier 1's profile differs by under 1%).
+	 * Each table maps open-circuit voltage to charge left, with 0% where the
+	 * cell reaches 3.40 V (stock SHUTDOWN_GAUGE0_VOLTAGE). Resistance is the
+	 * profile's 25 C cell resistance plus FG_METER_RESISTANCE (75 mOhm).
+	 */
+	battery: battery {
+		compatible = "simple-battery";
+		device-chemistry = "lithium-ion-polymer";
+		charge-full-design-microamp-hours = <5000000>;
+		factory-internal-resistance-micro-ohms = <175000>;
+		voltage-min-design-microvolt = <3400000>;
+		voltage-max-design-microvolt = <4400000>;
+		constant-charge-voltage-max-microvolt = <4400000>;
+		alert-celsius = <0 50>;
+		ocv-capacity-celsius = <50 25 10 0 (-6)>;
+		ocv-capacity-table-0 =
+			<4368000 100>, <4311000 95>, <4255000 90>, <4199000 85>,
+			<4144000 80>, <4092000 75>, <4044000 70>, <4000000 65>,
+			<3960000 60>, <3903000 55>, <3869000 50>, <3843000 45>,
+			<3822000 40>, <3804000 35>, <3789000 30>, <3758000 25>,
+			<3735000 20>, <3711000 15>, <3682000 10>, <3670000 5>,
+			<3400000 0>;
+		ocv-capacity-table-1 =
+			<4370000 100>, <4316000 95>, <4260000 90>, <4203000 85>,
+			<4148000 80>, <4096000 75>, <4047000 70>, <4003000 65>,
+			<3962000 60>, <3902000 55>, <3867000 50>, <3842000 45>,
+			<3821000 40>, <3805000 35>, <3790000 30>, <3770000 25>,
+			<3749000 20>, <3725000 15>, <3695000 10>, <3684000 5>,
+			<3400000 0>;
+		ocv-capacity-table-2 =
+			<4372000 100>, <4315000 95>, <4258000 90>, <4202000 85>,
+			<4147000 80>, <4094000 75>, <4046000 70>, <4001000 65>,
+			<3958000 60>, <3900000 55>, <3864000 50>, <3838000 45>,
+			<3817000 40>, <3801000 35>, <3786000 30>, <3773000 25>,
+			<3754000 20>, <3728000 15>, <3695000 10>, <3680000 5>,
+			<3400000 0>;
+		ocv-capacity-table-3 =
+			<4373000 100>, <4313000 95>, <4255000 90>, <4199000 85>,
+			<4144000 80>, <4091000 75>, <4042000 70>, <3995000 65>,
+			<3946000 60>, <3894000 55>, <3858000 50>, <3832000 45>,
+			<3811000 40>, <3794000 35>, <3783000 30>, <3775000 25>,
+			<3754000 20>, <3724000 15>, <3689000 10>, <3669000 5>,
+			<3400000 0>;
+		ocv-capacity-table-4 =
+			<4375000 100>, <4303000 95>, <4241000 90>, <4183000 85>,
+			<4128000 80>, <4076000 75>, <4023000 70>, <3974000 65>,
+			<3924000 60>, <3880000 55>, <3845000 50>, <3820000 45>,
+			<3801000 40>, <3791000 35>, <3783000 30>, <3770000 25>,
+			<3753000 20>, <3727000 15>, <3694000 10>, <3675000 5>,
+			<3400000 0>;
+	};
+};
+
+/*
+ * Wi-Fi and Bluetooth: the SoC's CONSYS (CONNAC1 "soc1_0"), for the WMT,
+ * BTIF and gen4m drivers in drivers/staging/mtk-connectivity. Registers,
+ * interrupts and memory are those of the stock live DT, which match the
+ * Rabbit R1's; the last consys entry is the bus debug base the stock DT
+ * leaves out. The stock "conn" clock is the CONN power domain here. No GPS
+ * LNA pin states (stock: GPIO 91): GPS is not used, and stock's own
+ * WMT_SOC.cfg has the LNA off. The drivers are modules and are not loaded
+ * automatically.
+ */
+&{/soc} {
+	btif: serial@1100c000 {
+		compatible = "mediatek,btif";
+		reg = <0 0x1100c000 0 0x1000>,
+		      <0 0x11000880 0 0x80>,
+		      <0 0x11000900 0 0x80>;
+		interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 132 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 133 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&infracfg CLK_IFR_BTIF>,
+			 <&infracfg CLK_IFR_AP_DMA>;
+		clock-names = "btifc", "apdmac";
+		status = "disabled";
+	};
+
+	consys: consys@18002000 {
+		compatible = "mediatek,mt6765-consys";
+		reg = <0 0x18002000 0 0x1000>,
+		      <0 0x10007000 0 0x100>,
+		      <0 0x10001000 0 0x1000>,
+		      <0 0x10006000 0 0x1000>,
+		      <0 0x18007000 0 0x1000>,
+		      <0 0x180b1000 0 0x1000>,
+		      <0 0x180a3000 0 0x1000>,
+		      <0 0x180a5000 0 0x800>,
+		      <0 0x180c1000 0 0x1000>,
+		      <0 0x18004000 0 0x1000>,
+		      <0 0 0 0>,
+		      <0 0x1020e000 0 0x1000>,
+		      <0 0x1020e000 0 0x1000>;
+		interrupts = <GIC_SPI 267 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 269 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 270 IRQ_TYPE_EDGE_RISING>;
+		power-domains = <&spm MT6765_POWER_DOMAIN_CONN>;
+		memory-region = <&consys_mem>;
+		pmic = <&mt6357_pmic>;
+		vcn18-supply = <&vcn18_reg>;
+		vcn28-supply = <&vcn28_reg>;
+		vcn33_bt-supply = <&vcn33_bt_reg>;
+		vcn33_wifi-supply = <&vcn33_wifi_reg>;
+		status = "disabled";
+	};
+
+	wifi: wifi@18000000 {
+		compatible = "mediatek,wifi";
+		reg = <0 0x18000000 0 0x100000>;
+		interrupts = <GIC_SPI 268 IRQ_TYPE_LEVEL_LOW>;
+		memory-region = <&wifi_mem>;
+		status = "disabled";
+	};
+};
+
+&pio {
+	gpio_keys_pins: gpio-keys-pins {
+		pins {
+			pinmux = <PINMUX_GPIO93__FUNC_GPIO93>,
+				 <PINMUX_GPIO94__FUNC_GPIO94>;
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
+	/*
+	 * MSDC0 as angelicain.dws (GPIO 122-133, mode 1) with the stock
+	 * driver's normal pulls (msdc_cust.c, MSDC_PIN_PULL_UP: CMD/DAT pull-up
+	 * 10k, CLK pull-down 50k, RSTB pull-up 10k, DSL pull-down 50k) and the
+	 * stock default drive strength 3.
+	 */
+	mmc0_pins: mmc0-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO123__FUNC_MSDC0_DAT0>,
+				 <PINMUX_GPIO128__FUNC_MSDC0_DAT1>,
+				 <PINMUX_GPIO125__FUNC_MSDC0_DAT2>,
+				 <PINMUX_GPIO132__FUNC_AUX1_MSDC0_DAT3>,
+				 <PINMUX_GPIO126__FUNC_MSDC0_DAT4>,
+				 <PINMUX_GPIO129__FUNC_MSDC0_DAT5>,
+				 <PINMUX_GPIO127__FUNC_MSDC0_DAT6>,
+				 <PINMUX_GPIO130__FUNC_AUX1_MSDC0_DAT7>,
+				 <PINMUX_GPIO122__FUNC_AUX1_MSDC0_CMD>;
+			input-enable;
+			drive-strength = <3>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+
+		pins-clk {
+			pinmux = <PINMUX_GPIO124__FUNC_AUX1_MSDC0_CLK>;
+			drive-strength = <3>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
+		};
+
+		pins-rst {
+			pinmux = <PINMUX_GPIO133__FUNC_AUX1_MSDC0_RSTB>;
+			drive-strength = <3>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+
+		pins-ds {
+			pinmux = <PINMUX_GPIO131__FUNC_AUX1_MSDC0_DSL>;
+			drive-strength = <3>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
+		};
+	};
+
+	/* SY7803 inputs, as the stock hwce_low and hwen_low states. */
+	i2c5_pins: i2c5-pins {
+		pins {
+			pinmux = <PINMUX_GPIO48__FUNC_SCL5>,
+				 <PINMUX_GPIO49__FUNC_SDA5>;
+			bias-pull-up;
+		};
+	};
+
+	torch_pins: torch-pins {
+		pins-torch {
+			pinmux = <PINMUX_GPIO150__FUNC_GPIO150>;
+			bias-disable;
+		};
+
+		pins-flash {
+			pinmux = <PINMUX_GPIO151__FUNC_GPIO151>;
+			bias-disable;
+			output-low;
+		};
+	};
+
+	/* SPI3 as angelicain.dws (LK sets the same): GPIO 21-24, mode 1. */
+	spi3_pins: spi3-pins {
+		pins-mi {
+			pinmux = <PINMUX_GPIO21__FUNC_SPI3_MI>;
+			bias-pull-down;
+		};
+
+		pins-out {
+			pinmux = <PINMUX_GPIO22__FUNC_SPI3_CSB>,
+				 <PINMUX_GPIO23__FUNC_SPI3_MO>,
+				 <PINMUX_GPIO24__FUNC_SPI3_CLK>;
+			bias-disable;
+		};
+	};
+
+	/*
+	 * SPI4, GPIO 13-16. LK leaves them in mode 3 (SCP_SPI0), as stock runs
+	 * the accelerometer from the sensor hub.
+	 */
+	spi4_pins: spi4-pins {
+		pins-mi {
+			pinmux = <PINMUX_GPIO13__FUNC_SPI4_MI>;
+			bias-pull-down;
+		};
+
+		pins-out {
+			pinmux = <PINMUX_GPIO14__FUNC_SPI4_CSB>,
+				 <PINMUX_GPIO15__FUNC_SPI4_MO>,
+				 <PINMUX_GPIO16__FUNC_SPI4_CLK>;
+			bias-disable;
+		};
+	};
+
+	/* Touch INT (GPIO 0, pulled up, idles high) and TP_RST (GPIO 174). */
+	touch_pins: touch-pins {
+		pins-int {
+			pinmux = <PINMUX_GPIO0__FUNC_GPIO0>;
+			bias-pull-up;
+			input-enable;
+		};
+
+		pins-rst {
+			pinmux = <PINMUX_GPIO174__FUNC_GPIO174>;
+			bias-disable;
+		};
+	};
+};
+
+/*
+ * The MT6357 behind the PMIC wrapper (power key verified 2026-12-19, M4b-2).
+ * The interrupt is the stock one (live DT main_pmic: EINT 144, level high).
+ * "regulators" deliberately holds only VIBR and the VCN rails: without DT
+ * constraints the other MT6357 rails cannot be switched or changed by
+ * Linux, so LK's settings stay. A rail is added together with its
+ * consumer. The children whose drivers would otherwise bind without a node
+ * (auxadc, gauge, RTC, codec) are present to keep them disabled; the
+ * battery gauge and its ADC are described but not yet enabled.
+ */
+&pwrap {
+	status = "okay";
+
+	mt6357_pmic: pmic {
+		compatible = "mediatek,mt6357";
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		interrupt-parent = <&pio>;
+		interrupts = <144 IRQ_TYPE_LEVEL_HIGH>;
+
+		pmic_adc: adc {
+			compatible = "mediatek,mt6357-auxadc";
+			#io-channel-cells = <1>;
+			status = "disabled";
+		};
+
+		/*
+		 * Battery measurement only (MT6357 fuel gauge and AUXADC): stock
+		 * R_FG_VALUE 10 mOhm, CAR_TUNE_VALUE 100, a 100 kOhm NTC on a
+		 * 100 kOhm pull-up to VBIF (stock BAT_NTC_100, RBAT_PULL_UP_R).
+		 * The charger chip has no driver here, so there is no status.
+		 */
+		gauge {
+			compatible = "mediatek,mt6357-gauge";
+			monitored-battery = <&battery>;
+			shunt-resistor-micro-ohms = <10000>;
+			mediatek,current-gain-permille = <1000>;
+			io-channels = <&pmic_adc MT6357_AUXADC_ISENSE>,
+				      <&pmic_adc MT6357_AUXADC_BAT_TEMP>,
+				      <&pmic_adc MT6357_AUXADC_VBIF>;
+			io-channel-names = "battery-voltage", "battery-thermistor",
+					   "thermistor-reference";
+			mediatek,thermistor-pullup-ohms = <100000>;
+			mediatek,thermistor-series-micro-ohms = <10000>;
+			mediatek,thermistor-resistance-table =
+				<(-40000) 4251119>, <(-35000) 3005599>, <(-30000) 2149225>,
+				<(-25000) 1554881>, <(-20000) 1135037>, <(-15000) 837879>,
+				<(-10000) 624188>, <(-5000) 469132>, <0 355612>,
+				<5000 271800>, <10000 209410>, <15000 162551>,
+				<20000 127080>, <25000 100000>, <30000 79232>,
+				<35000 63187>, <40000 50687>, <45000 40904>,
+				<50000 33195>, <55000 27091>, <60000 22224>;
+			status = "disabled";
+		};
+
+		regulators {
+			/*
+			 * Stock asks for 2.3-3.2 V, and VIBR's lowest step in
+			 * that range is 2.8 V, which is also what LK leaves
+			 * (read 2026-12-19: 2.8 V, off). Fixed there, so Linux
+			 * can only switch it.
+			 */
+			vibr_reg: ldo-vibr {
+				regulator-name = "vibr";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+				regulator-enable-ramp-delay = <44>;
+			};
+
+			/*
+			 * CONSYS's rails, with the stock limits. LK leaves all
+			 * four off and VCN33 (one voltage, two switches) at
+			 * 3.5 V; the WMT driver asks for 3.3 V before it
+			 * switches one on.
+			 */
+			vcn18_reg: ldo-vcn18 {
+				regulator-name = "vcn18";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-enable-ramp-delay = <264>;
+			};
+
+			vcn28_reg: ldo-vcn28 {
+				regulator-name = "vcn28";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+				regulator-enable-ramp-delay = <264>;
+			};
+
+			vcn33_bt_reg: ldo-vcn33-bt {
+				regulator-name = "vcn33-bt";
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3500000>;
+				regulator-enable-ramp-delay = <264>;
+			};
+
+			vcn33_wifi_reg: ldo-vcn33-wifi {
+				regulator-name = "vcn33-wifi";
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3500000>;
+				regulator-enable-ramp-delay = <264>;
+			};
+		};
+
+		rtc {
+			compatible = "mediatek,mt6357-rtc";
+			status = "disabled";
+		};
+
+		sound {
+			compatible = "mediatek,mt6357-sound";
+			status = "disabled";
+		};
+
+		/*
+		 * The power key (no home key on this board, angelicain.dws).
+		 * The driver writes TOP_RST_MISC at probe. These values write
+		 * back what LK leaves there (read 0x1225 on 2026-12-19: power-key
+		 * long-press reset on, RST_DU 1, home-key reset off), so the
+		 * escape from a hung kernel stays as it is.
+		 */
+		keys {
+			compatible = "mediatek,mt6357-keys";
+			mediatek,long-press-mode = <1>;
+			power-off-time-sec = <1>;
+
+			key-power {
+				linux,keycodes = <KEY_POWER>;
+				wakeup-source;
+			};
+		};
+	};
+};
+
+/*
+ * The touch half of the FocalTech FT8006S panel (M4d, BRINGUP-M4.md).
+ * Stock live DT: SPI3 pad-select 0, touch@0, reset GPIO 174 (active low),
+ * interrupt from GPIO 0, falling edge (crDroid: "irq gpio:329", base 329,
+ * flags 0x2002). The controller has no flash: the driver downloads the
+ * firmware that crDroid loads on this unit (focaltech_ab_ts_fw_helitai.bin,
+ * a vendor blob installed locally, never shipped). 1 MHz as the user-space
+ * tests (M4d-2); the stock driver runs at 9.6 MHz. SPI3 stays disabled here
+ * until the bring-up overlay has passed its gates.
+ */
+&spi3 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&spi3_pins>;
+	mediatek,pad-select = <0>;
+
+	touchscreen@0 {
+		compatible = "focaltech,ft8006s";
+		reg = <0>;
+		spi-max-frequency = <1000000>;
+		interrupts-extended = <&pio 0 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&pio 174 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&touch_pins>;
+		firmware-name = "focaltech_ab_ts_fw_helitai.bin";
+		touchscreen-size-x = <720>;
+		touchscreen-size-y = <1600>;
+	};
+};
+
+/*
+ * Accelerometer. Its interrupt goes to GPIO 12, not used yet. It sits a
+ * quarter turn from the screen: its +y is the screen's right, its -x the
+ * screen's top (measured on a unit).
+ */
+&spi4 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&spi4_pins>;
+	mediatek,pad-select = <0>;
+
+	accelerometer@0 {
+		compatible = "silan,sc7a20";
+		reg = <0>;
+		spi-max-frequency = <1000000>;
+		spi-cpha;
+		spi-cpol;
+		mount-matrix = "0", "1", "0",
+			       "-1", "0", "0",
+			       "0", "0", "1";
+	};
+};
+
+&u2phy {
+	status = "okay";
+};
+
+/* USB gadget only: NCM + ACM from the initramfs. */
+&usb2 {
+	assigned-clocks = <&topckgen CLK_TOP_USB_TOP_SEL>;
+	assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL3_D4>;
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+	status = "okay";
+};
+
+/*
+ * The internal eMMC (stock: Samsung BJTD4R, 29.1 GiB, HS400, 43 GPT
+ * partitions). Deliberately conservative for the read-only bring-up:
+ * 8-bit high speed at 52 MHz, no DDR, HS200 or HS400 (so no tuning and no
+ * signal voltage switch), no hardware reset. The uhs state is the default
+ * one because no 1.8 V switch happens. Disabled until the M5a overlay has
+ * passed: the initramfs storage guard (Omamobile PR #1072) sets every
+ * mmcblk* disk and partition read-only and removes the RPMB node.
+ */
+&mmc0 {
+	pinctrl-names = "default", "state_uhs";
+	pinctrl-0 = <&mmc0_pins>;
+	pinctrl-1 = <&mmc0_pins>;
+	bus-width = <8>;
+	max-frequency = <52000000>;
+	cap-mmc-highspeed;
+	non-removable;
+	no-sd;
+	no-sdio;
+	vmmc-supply = <&emmc_vmmc>;
+	status = "disabled";
+};
+
+/*
+ * Light and proximity sensor, a Sensortek part with ID 0x5f. Stock runs it
+ * from the sensor hub, on pins that LK has already set to I2C1. Its
+ * interrupt (GPIO 4 in Xiaomi's pin file) is not used yet. Proximity reads
+ * 4 to 6 in the open and about 40 under a hand.
+ */
+&i2c1 {
+	clock-frequency = <100000>;
+
+	light-sensor@47 {
+		compatible = "sensortek,stk3310";
+		reg = <0x47>;
+		proximity-near-level = <25>;
+	};
+};
+
+/*
+ * I2C5: the charger at 0x6b (crDroid binds its bq2560x driver at 5-006b on
+ * this unit; the board also allows ETA6963/CX7601 there and an SGM41513 at
+ * 0x1a). 400 kHz and pins as the stock DT (scl/sda-gpio-id 48/49). No
+ * charger node and no driver yet: the bus is for read-only status reads
+ * (M5c-4 bring-up overlay), so the chip keeps LK's settings.
+ */
+&i2c5 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c5_pins>;
+	clock-frequency = <400000>;
+	status = "disabled";
+};
+
+&mmc1 {
+	status = "disabled";
+};
+
+&watchdog {
+	/*
+	 * LK sends a plain watchdog reset with USB present to off-mode
+	 * charging (boot reason 3, androidboot.mode=charger); with the
+	 * bypass flag it reports WDT_BY_PASS_PWK (4) and boots normally,
+	 * as after "fastboot reboot" (expdb, 2026-12-19; Xiaomi's
+	 * mtk_wdt_v2.c sets the same bit).
+	 */
+	mediatek,reboot-bypass-pwrkey;
+};
