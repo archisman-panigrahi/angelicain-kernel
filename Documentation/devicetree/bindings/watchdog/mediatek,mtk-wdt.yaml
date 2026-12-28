@@ -59,6 +59,16 @@ properties:
     description: Disable sending output reset signal
     type: boolean
 
+  mediatek,reboot-bypass-pwrkey:
+    description: Mark every restart, except to the "charger" and "kpoc"
+      modes, as a reboot for MediaTek's vendor boot loaders. The restart
+      sets the reserved AUTO_START bit of WDT_MODE, which the preloader and
+      LK read as "bypass the power key", so they start the OS normally
+      instead of entering off-mode charging when a charger is present. With
+      this property the restart handler also runs ahead of PSCI
+      SYSTEM_RESET, whose firmware path does not set the bit.
+    type: boolean
+
   mediatek,reset-by-toprgu:
     description: The Top Reset Generation Unit (TOPRGU) generates reset signals
       and distributes them to each IP. If present, the watchdog timer will be
