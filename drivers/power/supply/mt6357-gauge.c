@@ -1287,6 +1287,16 @@ static const enum power_supply_property mt6357_gauge_adc_status_properties[] = {
 	POWER_SUPPLY_PROP_STATUS,
 };
 
+/* Battery-table capacity on a board with no charger driver to give status. */
+static const enum power_supply_property mt6357_gauge_adc_cap_properties[] = {
+	POWER_SUPPLY_PROP_PRESENT,
+	POWER_SUPPLY_PROP_CURRENT_NOW,
+	POWER_SUPPLY_PROP_CHARGE_COUNTER,
+	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+	POWER_SUPPLY_PROP_TEMP,
+	POWER_SUPPLY_PROP_CAPACITY,
+};
+
 static const enum power_supply_property mt6357_gauge_adc_status_cap_properties[] = {
 	POWER_SUPPLY_PROP_PRESENT,
 	POWER_SUPPLY_PROP_CURRENT_NOW,
@@ -1330,6 +1340,9 @@ static const struct power_supply_desc mt6357_gauge_status_desc =
 static const struct power_supply_desc mt6357_gauge_adc_status_desc =
 	MT6357_GAUGE_DESC(mt6357_gauge_adc_status_properties,
 			  ARRAY_SIZE(mt6357_gauge_adc_status_properties));
+static const struct power_supply_desc mt6357_gauge_adc_cap_desc =
+	MT6357_GAUGE_DESC(mt6357_gauge_adc_cap_properties,
+			  ARRAY_SIZE(mt6357_gauge_adc_cap_properties));
 static const struct power_supply_desc mt6357_gauge_adc_status_cap_desc =
 	MT6357_GAUGE_DESC(mt6357_gauge_adc_status_cap_properties,
 			  ARRAY_SIZE(mt6357_gauge_adc_status_cap_properties));
@@ -1588,13 +1601,16 @@ static int mt6357_gauge_probe(struct platform_device *pdev)
 	if (gauge->soc.enabled)
 		gauge->desc = &mt6357_gauge_soc_desc;
 #endif
-	if (gauge->desc == &mt6357_gauge_adc_status_desc) {
+	if (gauge->desc == &mt6357_gauge_adc_status_desc ||
+	    gauge->desc == &mt6357_gauge_adc_desc) {
 		struct device_node *bat_np =
 			of_parse_phandle(dev->of_node, "monitored-battery", 0);
 
 		if (bat_np) {
 			if (of_property_present(bat_np, "ocv-capacity-table-0"))
-				gauge->desc = &mt6357_gauge_adc_status_cap_desc;
+				gauge->desc = gauge->charger ?
+					&mt6357_gauge_adc_status_cap_desc :
+					&mt6357_gauge_adc_cap_desc;
 			of_node_put(bat_np);
 		}
 	}
